@@ -1,9 +1,14 @@
 package server
 
 import (
+	"bytes"
+	"errors"
 	"log"
 	"net"
+	"tchat/internals/models"
 	"tchat/internals/protocol"
+	"tchat/internals/repository"
+	"tchat/internals/utils"
 	"time"
 )
 
@@ -13,9 +18,20 @@ type Server struct {
 	clients  map[string]*Client
 	banned   map[string]time.Time
 	Messages chan Message
+
+	// presistive data
+	usersRepo       repository.UserRepository
+	roomsRepo       repository.RoomRepository
+	roomMembersRepo repository.RoomMemberRepository
+	messagesRepo    repository.MessageRepository
 }
 
-func NewChatServer(port string) *Server {
+func NewChatServer(port string,
+	users repository.UserRepository,
+	rooms repository.RoomRepository,
+	roomMembers repository.RoomMemberRepository,
+	messages repository.MessageRepository,
+) *Server {
 	ln, err := net.Listen("tcp", ":"+port)
 	if err != nil {
 		log.Fatalf("cannot listen to the port %s", port)
@@ -24,21 +40,219 @@ func NewChatServer(port string) *Server {
 		lns:      ln,
 		clients:  make(map[string]*Client),
 		banned:   make(map[string]time.Time),
-		Messages: make(chan Message),
+		Messages: make(chan Message, 100),
+
+		usersRepo:       users,
+		roomsRepo:       rooms,
+		messagesRepo:    messages,
+		roomMembersRepo: roomMembers,
 	}
+}
+
+func (srv *Server) authenticateClient(cl *Client) error {
+	cl.conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+	defer cl.conn.SetReadDeadline(time.Time{})
+
+	frame, err := protocol.ReadFrame(cl.conn)
+	log.Println("tjisis te error o jere ===", err)
+	if err != nil {
+		return errors.New("failed to read auth frame")
+	}
+
+	switch frame.Type {
+	case protocol.MsgAuthLogin:
+		return srv.authenticateWithPassword(cl, frame.Data)
+	case protocol.MsgAuthToken:
+		return srv.authenticateWithToken(cl, frame.Data)
+	case protocol.MsgSignup:
+		return srv.handleSignup(cl, frame.Data)
+	default:
+		return errors.New("expected auth message")
+	}
+}
+
+func parseAuthData(data []byte) (string, string, error) {
+	parts := bytes.SplitN(data, []byte(":"), 2)
+	if len(parts) != 2 {
+		return "", "", errors.New("invalid auth format")
+	}
+	return string(parts[0]), string(parts[1]), nil
+}
+
+func (srv *Server) authenticateWithPassword(cl *Client, authData []byte) error {
+	username, password, err := parseAuthData(authData)
+	if err != nil {
+		authFail := &protocol.Frame{
+			Version: protocol.Version1,
+			Type:    protocol.MsgAuthFailure,
+			Data:    []byte("invalid credential format"),
+		}
+		protocol.WriteFrame(cl.conn, authFail)
+		return err
+	}
+	user, err := srv.usersRepo.GetUserByUserName(username)
+	if err != nil {
+		authFail := &protocol.Frame{
+			Version: protocol.Version1,
+			Type:    protocol.MsgAuthFailure,
+			Data:    []byte("authentication failed"),
+		}
+		protocol.WriteFrame(cl.conn, authFail)
+		return errors.New("authentication failed")
+	}
+
+	if !utils.VerifyPassword(user.PasswordHash, password) {
+		authFail := &protocol.Frame{
+			Version: protocol.Version1,
+			Type:    protocol.MsgAuthFailure,
+			Data:    []byte("authetication failed"),
+		}
+		protocol.WriteFrame(cl.conn, authFail)
+		return errors.New("authentication failed")
+	}
+
+	newtoken := utils.GenerateSimpleToken(user.ID)
+	cl.UserID = user.ID
+	cl.UserName = user.UserName
+	authSuccess := &protocol.Frame{
+		Version: protocol.Version1,
+		Type:    protocol.MsgAuthSuccess,
+		Data:    []byte(newtoken),
+	}
+	return protocol.WriteFrame(cl.conn, authSuccess)
+}
+
+func (srv *Server) authenticateWithToken(cl *Client, tokenData []byte) error {
+	token := string(tokenData)
+	userID, valid := utils.VerifySimpleToken(token)
+	if !valid {
+		authFail := &protocol.Frame{
+			Version: protocol.Version1,
+			Type:    protocol.MsgAuthFailure,
+			Data:    []byte("invalid or expired token"),
+		}
+		protocol.WriteFrame(cl.conn, authFail)
+		return errors.New("invalid token")
+	}
+	user, err := srv.usersRepo.GetUserByID(userID)
+	if err != nil {
+		authFail := &protocol.Frame{
+			Version: protocol.Version1,
+			Type:    protocol.MsgAuthFailure,
+			Data:    []byte("user not found"),
+		}
+		protocol.WriteFrame(cl.conn, authFail)
+		return errors.New("user not found")
+	}
+
+	cl.UserID = user.ID
+	cl.UserName = user.UserName
+
+	authSuccess := &protocol.Frame{
+		Version: protocol.Version1,
+		Type:    protocol.MsgAuthSuccess,
+		Data:    []byte("authenticated"),
+	}
+	return protocol.WriteFrame(cl.conn, authSuccess)
+}
+
+func (srv *Server) handleSignup(cl *Client, signupData []byte) error {
+	username, password, err := parseAuthData(signupData)
+	if err != nil {
+		signupFail := &protocol.Frame{
+			Version: protocol.Version1,
+			Type:    protocol.MsgAuthSignupFailure,
+			Data:    []byte("invalid credentials format"),
+		}
+		protocol.WriteFrame(cl.conn, signupFail)
+		return err
+	}
+
+	if len(username) < 3 || len(username) > 30 {
+		signupFail := &protocol.Frame{
+			Version: protocol.Version1,
+			Type:    protocol.MsgAuthSignupFailure,
+			Data:    []byte("username must be 3-30 characters"),
+		}
+		protocol.WriteFrame(cl.conn, signupFail)
+		return errors.New("invalid username length")
+	}
+
+	if len(password) < 6 {
+		signupFail := &protocol.Frame{
+			Version: protocol.Version1,
+			Type:    protocol.MsgAuthSignupFailure,
+			Data:    []byte("password must be at least 6 characters"),
+		}
+		protocol.WriteFrame(cl.conn, signupFail)
+		return errors.New("password too short")
+	}
+
+	existingUser, _ := srv.usersRepo.GetUserByUserName(username)
+	log.Println("Hey this is something in here----", existingUser)
+	if existingUser != nil {
+		signupFail := &protocol.Frame{
+			Version: protocol.Version1,
+			Type:    protocol.MsgAuthSignupFailure,
+			Data:    []byte("username already taken"),
+		}
+		protocol.WriteFrame(cl.conn, signupFail)
+		return errors.New("username exists")
+	}
+
+	hashedPassword, err := utils.HashPassword(password)
+	if err != nil {
+		signupFail := &protocol.Frame{
+			Version: protocol.Version1,
+			Type:    protocol.MsgAuthSignupFailure,
+			Data:    []byte("failed to process password"),
+		}
+		protocol.WriteFrame(cl.conn, signupFail)
+		return err
+	}
+
+	user := &models.User{
+		UserName:     username,
+		PasswordHash: hashedPassword,
+	}
+
+	srv.usersRepo.Create(user)
+	if err != nil {
+		signupFail := &protocol.Frame{
+			Version: protocol.Version1,
+			Type:    protocol.MsgAuthSignupFailure,
+			Data:    []byte("failed to create user"),
+		}
+		protocol.WriteFrame(cl.conn, signupFail)
+		return err
+	}
+
+	log.Printf("hey this is after the user we have %s\n", user.UserName)
+	newToken := utils.GenerateSimpleToken(user.ID)
+
+	cl.UserID = user.ID
+	cl.UserName = user.UserName
+
+	signupSuccess := &protocol.Frame{
+		Version: protocol.Version1,
+		Type:    protocol.MsgAuthSignupSuccess,
+		Data:    []byte(newToken),
+	}
+	return protocol.WriteFrame(cl.conn, signupSuccess)
 }
 
 func (srv *Server) handleServerMessages() {
 	for {
-		log.Println("running")
 		msg := <-srv.Messages
 
 		switch msg.Type {
 		case CLIENT_CONNECTED:
+
 			b := msg.conn.CheckBan(srv.banned)
 			if b {
 				continue
 			}
+
 			srv.clients[msg.conn.Name()] = msg.conn
 			log.Printf("client %s connected\n", msg.conn.Name())
 
@@ -59,12 +273,7 @@ func (srv *Server) handleServerMessages() {
 					continue
 				}
 
-				frm := &protocol.Frame{
-					Version: protocol.Version1,
-					Type:    protocol.MsgText,
-					Data:    []byte(msg.txt),
-				}
-				err := protocol.WriteFrame(client.conn, frm)
+				err := protocol.SendMessage(author.conn, msg.txt)
 				if err != nil {
 					log.Printf("failed to send message to %s: %v\n", client.Name(), err)
 				}
@@ -107,14 +316,23 @@ func (srv *Server) handleClientMessages(conn *Client) {
 
 func (srv *Server) Run() {
 	go srv.handleServerMessages()
+
 	for {
 		conn, err := srv.lns.Accept()
 		if err != nil {
-			log.Printf("cannot accept the connection from the ip %s", conn.RemoteAddr())
+			log.Println("accept error:", err)
 			continue
 		}
-		log.Println("client connected")
+
 		client := &Client{conn: conn}
+
+		if err := srv.authenticateClient(client); err != nil {
+			log.Printf("authentication failed for %s: %v",
+				conn.RemoteAddr(), err)
+			conn.Close()
+			continue
+		}
+
 		Emit(srv.Messages, CLIENT_CONNECTED, client, "")
 		go srv.handleClientMessages(client)
 	}

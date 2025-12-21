@@ -3,7 +3,7 @@ package server
 type MessageType uint
 
 const (
-	CLIENT_CONNECTED MessageType = iota
+	CLIENT_CONNECTED MessageType = iota + 1
 	CLIENT_DISCONNECTED
 	TEXT_MESSAGE
 )

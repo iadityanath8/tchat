@@ -10,10 +10,20 @@ import (
 
 type Client struct {
 	conn        net.Conn
-	LastMessage time.Time
+	UserName    string
+	UserID      uint
 	MsgCount    int
 	StrikeCount int
+	LastMessage time.Time
 	BannedUntil time.Time
+}
+
+func NewClient(conn net.Conn, username string, userid uint) *Client {
+	return &Client{
+		conn:     conn,
+		UserName: username,
+		UserID:   userid,
+	}
 }
 
 func (c *Client) Name() string {
@@ -74,4 +84,8 @@ func (c *Client) CheckBan(banned map[string]time.Time) bool {
 	c.conn.Close()
 
 	return true
+}
+
+func (c *Client) CheckAuthentication() bool {
+	panic("not implemented yet!!")
 }

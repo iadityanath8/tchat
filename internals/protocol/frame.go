@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"tchat/internals/config"
 )
@@ -23,6 +24,13 @@ const (
 	MsgText FrameType = iota + 1
 	MsgPing
 	MsgPong
+	MsgAuthToken
+	MsgAuthLogin
+	MsgAuthSuccess
+	MsgAuthFailure
+	MsgSignup
+	MsgAuthSignupSuccess
+	MsgAuthSignupFailure
 )
 
 type Frame struct {
@@ -105,6 +113,8 @@ func ReadFrame(conn net.Conn) (*Frame, error) {
 		return nil, err
 	}
 
+	log.Printf("DEBUG: Received frame - Version: %d, Flags: %d, Type: %d, Length: %d, MaxAllowed: %d",
+		header[0], header[1], header[2], length, config.Cfg.MAXFRAMESIZE)
 	if length > uint32(config.Cfg.MAXFRAMESIZE) {
 		return nil, errors.New("frame too large")
 	}

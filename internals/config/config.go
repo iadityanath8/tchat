@@ -11,6 +11,7 @@ import (
 type Config struct {
 	Port         string
 	LogLevel     string
+	DBPATH       string
 	MaxClients   int
 	MAXFRAMESIZE int
 	PERSECLIMIT  int
@@ -51,5 +52,6 @@ func Load(envPath string) {
 		MAXFRAMESIZE: getEnvInt("MAXFRAMESIZE", 102131),
 		PERSECLIMIT:  getEnvInt("PERSECLIMIT", 9),
 		BANDURATION:  getEnvInt("BANDURATION", 9),
+		DBPATH:       getEnv("DBPATH", "chat.db"),
 	}
 }
