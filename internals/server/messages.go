@@ -5,7 +5,8 @@ type MessageType uint
 const (
 	CLIENT_CONNECTED MessageType = iota + 1
 	CLIENT_DISCONNECTED
-	TEXT_MESSAGE
+	BRD_TEXT_MESSAGE
+	PRV_TEXT_MESSAGE
 )
 
 type Message struct {

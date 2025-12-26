@@ -21,7 +21,12 @@ const (
 )
 
 const (
-	MsgText FrameType = iota + 1
+	MsgBroadCast FrameType = iota + 1
+	MsgPrivate
+
+	MsgCreateRoom
+	MsgRoom
+
 	MsgPing
 	MsgPong
 	MsgAuthToken

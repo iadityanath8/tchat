@@ -8,13 +8,30 @@ import (
 
 type RoomMemberRepository interface {
 	Add(userID, roomID uint) error
+	AddMany(userIDs []uint, roomID uint) error
 	Remove(userID, roomID uint) error
 
 	Exists(userID, roomID uint) (bool, error)
 	Members(roomID uint) ([]uint, error)
 }
+
 type roomMemberRepository struct {
 	db *gorm.DB
+}
+
+func (r *roomMemberRepository) AddMany(userIDs []uint, roomID uint) error {
+	if len(userIDs) == 0 {
+		return nil
+	}
+
+	members := make([]models.RoomMember, 0, len(userIDs))
+	for _, uid := range userIDs {
+		members = append(members, models.RoomMember{
+			UserID: uid,
+			RoomID: roomID,
+		})
+	}
+	return r.db.Create(&members).Error
 }
 
 func (r *roomMemberRepository) Add(userID, roomID uint) error {

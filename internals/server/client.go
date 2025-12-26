@@ -76,7 +76,7 @@ func (c *Client) CheckBan(banned map[string]time.Time) bool {
 
 	frm := protocol.Frame{
 		Version: protocol.Version1,
-		Type:    protocol.MsgText,
+		Type:    protocol.MsgPrivate,
 		Data:    []byte(msg),
 	}
 
@@ -84,8 +84,4 @@ func (c *Client) CheckBan(banned map[string]time.Time) bool {
 	c.conn.Close()
 
 	return true
-}
-
-func (c *Client) CheckAuthentication() bool {
-	panic("not implemented yet!!")
 }

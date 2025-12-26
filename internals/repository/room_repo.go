@@ -13,10 +13,35 @@ type RoomRepository interface {
 	DeleteByID(id uint) error
 	GetRoomName(name string) (*models.Room, error)
 	GetByID(id uint) (*models.Room, error)
+	FindPrivateRoom(username1, username2 string) (*models.Room, error)
 }
 
 type roomRepository struct {
 	db *gorm.DB
+}
+
+func (r *roomRepository) FindPrivateRoom(username1, username2 string) (*models.Room, error) {
+	var room models.Room
+
+	name1 := username1 + "_" + username2
+	err := r.db.Where("name = ? AND is_private = ?", name1, true).First(&room).Error
+
+	if err == nil {
+		return &room, nil
+	}
+
+	if err != gorm.ErrRecordNotFound {
+		return nil, err
+	}
+
+	name2 := username2 + "_" + username1
+	err = r.db.Where("name = ? AND is_private = ?", name2, true).First(&room).Error
+
+	if err != nil {
+		return nil, err
+	}
+
+	return &room, nil
 }
 
 // DeleteByID implements RoomRepository.

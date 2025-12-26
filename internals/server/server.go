@@ -3,8 +3,11 @@ package server
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"log"
 	"net"
+	"strconv"
+	"strings"
 	"tchat/internals/models"
 	"tchat/internals/protocol"
 	"tchat/internals/repository"
@@ -15,8 +18,8 @@ import (
 // Server represents the TCP chat server
 type Server struct {
 	lns      net.Listener
-	clients  map[string]*Client
-	banned   map[string]time.Time
+	clients  map[uint]*Client
+	banned   map[string]time.Time // IP and timing
 	Messages chan Message
 
 	// presistive data
@@ -38,7 +41,7 @@ func NewChatServer(port string,
 	}
 	return &Server{
 		lns:      ln,
-		clients:  make(map[string]*Client),
+		clients:  make(map[uint]*Client),
 		banned:   make(map[string]time.Time),
 		Messages: make(chan Message, 100),
 
@@ -189,7 +192,6 @@ func (srv *Server) handleSignup(cl *Client, signupData []byte) error {
 	}
 
 	existingUser, _ := srv.usersRepo.GetUserByUserName(username)
-	log.Println("Hey this is something in here----", existingUser)
 	if existingUser != nil {
 		signupFail := &protocol.Frame{
 			Version: protocol.Version1,
@@ -216,7 +218,7 @@ func (srv *Server) handleSignup(cl *Client, signupData []byte) error {
 		PasswordHash: hashedPassword,
 	}
 
-	srv.usersRepo.Create(user)
+	err = srv.usersRepo.Create(user)
 	if err != nil {
 		signupFail := &protocol.Frame{
 			Version: protocol.Version1,
@@ -227,7 +229,6 @@ func (srv *Server) handleSignup(cl *Client, signupData []byte) error {
 		return err
 	}
 
-	log.Printf("hey this is after the user we have %s\n", user.UserName)
 	newToken := utils.GenerateSimpleToken(user.ID)
 
 	cl.UserID = user.ID
@@ -253,14 +254,14 @@ func (srv *Server) handleServerMessages() {
 				continue
 			}
 
-			srv.clients[msg.conn.Name()] = msg.conn
+			srv.clients[msg.conn.UserID] = msg.conn
 			log.Printf("client %s connected\n", msg.conn.Name())
 
 		case CLIENT_DISCONNECTED:
 			log.Printf("client %s disconnected\n", msg.conn.Name())
-			delete(srv.clients, msg.conn.Name())
+			delete(srv.clients, msg.conn.UserID)
 
-		case TEXT_MESSAGE:
+		case BRD_TEXT_MESSAGE:
 			author := msg.conn
 			now := time.Now()
 
@@ -282,6 +283,93 @@ func (srv *Server) handleServerMessages() {
 			// u have send the message in here
 			author.Ban(srv.banned)
 			author.LastMessage = now
+
+		case PRV_TEXT_MESSAGE:
+			author := msg.conn
+			now := time.Now()
+
+			if author.LastMessage.IsZero() {
+				author.LastMessage = now
+			}
+
+			parts := strings.SplitN(msg.txt, "!", 2)
+			if len(parts) != 2 {
+				log.Println("invalid format")
+				protocol.SendMessage(author.conn, "❌ Invalid private message format")
+				continue
+			}
+
+			receiverID, err := strconv.Atoi(parts[0])
+			if err != nil {
+				log.Println("receiver id is not a valid integer: ", err)
+				protocol.SendMessage(author.conn, "❌ Invalid user ID")
+				continue
+			}
+
+			usr, err := srv.usersRepo.GetUserByID(uint(receiverID))
+			if err != nil {
+				log.Println("invalid userID user does not exist")
+				protocol.SendMessage(author.conn, "❌ User not found")
+				continue
+			}
+
+			rms, err := srv.roomsRepo.FindPrivateRoom(author.UserName, usr.UserName)
+
+			var rm *models.Room
+
+			if err != nil {
+				rm = &models.Room{
+					Name:      author.UserName + "_" + usr.UserName,
+					IsPrivate: true,
+				}
+				err = srv.roomsRepo.Create(rm)
+				if err != nil {
+					log.Println("cannot create the room: ", err)
+					protocol.SendMessage(author.conn, "❌ Failed to create room")
+					continue
+				}
+
+				err = srv.roomMembersRepo.AddMany([]uint{uint(receiverID), author.UserID}, rm.ID)
+				if err != nil {
+					log.Println("cannot add users to the room: ", err)
+					protocol.SendMessage(author.conn, "❌ Failed to add users to room")
+					continue
+				}
+			} else {
+				rm = rms
+			}
+
+			uid, err := srv.roomMembersRepo.Members(rm.ID)
+			if err != nil {
+				log.Println("member does not exist for messaging: ", err)
+				protocol.SendMessage(author.conn, "❌ Failed to get room members")
+				continue
+			}
+
+			ms := parts[1]
+			formattedMsg := fmt.Sprintf("[%s → %s] %s", author.UserName, usr.UserName, ms)
+
+			for _, memberID := range uid {
+				cli, exists := srv.clients[memberID]
+				if !exists {
+					log.Printf("client %d not connected", memberID)
+					continue
+				}
+
+				privateFrame := &protocol.Frame{
+					Version: protocol.Version1,
+					Type:    protocol.MsgPrivate,
+					Data:    []byte(formattedMsg),
+				}
+
+				err := protocol.WriteFrame(cli.conn, privateFrame)
+				if err != nil {
+					log.Printf("failed to send private message to %s: %v\n", cli.Name(), err)
+				}
+			}
+
+			author.Ban(srv.banned)
+			author.LastMessage = now
 		}
 	}
 }
@@ -296,9 +384,15 @@ func (srv *Server) handleClientMessages(conn *Client) {
 			return
 		}
 		switch frame.Type {
-		case protocol.MsgText:
+		case protocol.MsgBroadCast:
 			Emit(srv.Messages,
-				TEXT_MESSAGE,
+				BRD_TEXT_MESSAGE,
+				conn,
+				string(frame.Data),
+			)
+		case protocol.MsgPrivate:
+			Emit(srv.Messages,
+				PRV_TEXT_MESSAGE,
 				conn,
 				string(frame.Data),
 			)
